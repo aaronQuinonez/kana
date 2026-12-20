@@ -1,6 +1,7 @@
 // Las rutas indican qué pantalla se muestra. El estado académico vive en SQLite.
 const main = document.querySelector("#main");
 const message = document.querySelector("#message");
+const preview = document.body.hasAttribute("data-preview");
 const routes = {
   "/": home, "/practica": practice, "/progreso": progress,
   "/ajustes": settings, "/nivel": placement, "/sesion": resume,
@@ -31,7 +32,7 @@ function el(tag, className = "", content = "") {
 
 function link(label, href, className = "") {
   const item = el("a", className, label);
-  item.href = href;
+  item.href = routeUrl(href);
   item.dataset.route = "";
   return item;
 }
@@ -62,6 +63,10 @@ function panel(title, className = "panel") {
 }
 
 async function api(path, method = "GET", data = undefined) {
+  if (preview) {
+    const {previewRequest} = await import("../../demo/api.js");
+    return previewRequest(path, method, data);
+  }
   const response = await fetch(`/api${path}`, {
     method,
     headers: data === undefined ? {} : {"Content-Type": "application/json"},
@@ -99,17 +104,30 @@ async function action(control, operation) {
   }
 }
 
+function currentRoute() {
+  if (!preview) return location.pathname;
+  return location.hash.startsWith("#/") ? location.hash.slice(1) : "/";
+}
+
+function routeUrl(path) {
+  return preview ? `#${path}` : path;
+}
+
+function routeFromLink(anchor) {
+  return preview ? anchor.hash.slice(1) : anchor.pathname;
+}
+
 function syncNav() {
   for (const anchor of document.querySelectorAll("nav a")) {
-    if (anchor.pathname === location.pathname) anchor.setAttribute("aria-current", "page");
+    if (routeFromLink(anchor) === currentRoute()) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   }
 }
 
 async function go(path, replace = false) {
-  if (location.pathname !== path) {
-    if (replace) history.replaceState({}, "", path);
-    else history.pushState({}, "", path);
+  if (currentRoute() !== path) {
+    if (replace) history.replaceState({}, "", routeUrl(path));
+    else history.pushState({}, "", routeUrl(path));
   }
   await drawRoute();
 }
@@ -122,7 +140,7 @@ async function drawRoute() {
   loading.setAttribute("role", "status");
   main.replaceChildren(loading);
   try {
-    const view = await (routes[location.pathname] || home)();
+    const view = await (routes[currentRoute()] || home)();
     if (id === revision) {
       main.replaceChildren(view);
       focusView();
@@ -144,7 +162,7 @@ function focusView() {
 
 async function start(mode, selection = {}) {
   const page = await api("/sessions", "POST", {mode, ...selection});
-  if (location.pathname !== "/sesion") history.pushState({}, "", "/sesion");
+  if (currentRoute() !== "/sesion") history.pushState({}, "", routeUrl("/sesion"));
   ++revision;
   syncNav();
   showSession(page);
@@ -362,14 +380,14 @@ function showSession(state) {
 function sessionAction(event, command) {
   return action(event.currentTarget, async () => {
     const state = await api(`/sessions/${screen.session}/${command}`, "POST");
-    if (location.pathname === "/sesion") showSession(state);
+    if (currentRoute() === "/sesion") showSession(state);
   });
 }
 
 function submitAnswer(control, answer) {
   return action(control, async () => {
     const state = await api(`/sessions/${screen.session}/answer`, "POST", {token: screen.token, answer});
-    if (location.pathname === "/sesion") showSession(state);
+    if (currentRoute() === "/sesion") showSession(state);
   });
 }
 
@@ -521,7 +539,7 @@ async function settings() {
     event.preventDefault();
     action(save, async () => {
       await api("/settings", "PUT", {new_per_day: fresh.input.valueAsNumber, session_size: size.input.valueAsNumber});
-      notify("Ajustes guardados.");
+      notify(preview ? "Ajustes aplicados a la demostración." : "Ajustes guardados.");
     });
   });
   preferences.append(form, el("p", "muted", `El día de estudio empieza a las ${String(data.day_starts_hour).padStart(2, "0")}:00.`));
@@ -550,29 +568,43 @@ async function settings() {
     await drawRoute();
     notify("Progreso importado.");
   }));
-  controls.append(exportLink, importButton, filePicker);
+  if (preview) {
+    const exportExample = button("Exportar JSON", () => {}, "button secondary");
+    exportExample.disabled = true;
+    importButton.disabled = true;
+    controls.append(exportExample, importButton);
+    backups.append(el("p", "muted", "La importación y exportación estarán disponibles en la aplicación local."));
+  } else {
+    controls.append(exportLink, importButton, filePicker);
+  }
   backups.append(controls);
-  const reset = panel("Reiniciar progreso");
-  reset.append(el("p", "muted", "Vuelve a empezar con los cajones vacíos y la prueba de nivel disponible."),
-    button("Reiniciar progreso", (event) => action(event.currentTarget, async () => {
-      if (!window.confirm("¿Borrar tu progreso, historial y confusiones?")) return;
+  const resetTitle = preview ? "Reiniciar demostración" : "Reiniciar progreso";
+  const reset = panel(resetTitle);
+  reset.append(el("p", "muted", preview ? "Restaura los datos de ejemplo." : "Vuelve a empezar con los cajones vacíos y la prueba de nivel disponible."),
+    button(resetTitle, (event) => action(event.currentTarget, async () => {
+      if (!window.confirm(preview ? "¿Restaurar los datos de ejemplo de la demostración?" : "¿Borrar tu progreso, historial y confusiones?")) return;
       await api("/reset", "POST", {confirm: true});
-      await go("/nivel");
-      notify("Progreso reiniciado.");
+      await go(preview ? "/" : "/nivel");
+      notify(preview ? "Demostración reiniciada." : "Progreso reiniciado.");
     }), "button danger"));
   view.append(preferences, backups, reset);
   return view;
 }
 
 document.addEventListener("click", (event) => {
+  if (preview && event.target.closest(".skip-link")) {
+    event.preventDefault();
+    main.focus();
+    return;
+  }
   const anchor = event.target.closest("a[data-route]");
   if (!anchor || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   event.preventDefault();
-  go(anchor.pathname);
+  go(routeFromLink(anchor));
 });
 
 document.addEventListener("keydown", (event) => {
-  if (location.pathname !== "/sesion" || event.repeat || busy || !screen) return;
+  if (currentRoute() !== "/sesion" || event.repeat || busy || !screen) return;
   if (event.target.matches("input, textarea, select")) return;
   if (screen.stage === "question" && /^[1-4]$/.test(event.key)) {
     const choice = main.querySelector(`[data-option="${event.key}"]`);
@@ -593,7 +625,7 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("popstate", drawRoute);
 
 // Primer arranque. Si el servidor no responde, la pantalla muestra cómo reintentar.
-if (location.pathname === "/" && !sessionStorage.getItem("kana.welcome")) {
+if (!preview && currentRoute() === "/" && !sessionStorage.getItem("kana.welcome")) {
   try {
     const initial = await api("/home");
     sessionStorage.setItem("kana.welcome", "seen");

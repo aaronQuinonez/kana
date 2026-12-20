@@ -2,6 +2,8 @@
 
 Aplicación local de repaso de hiragana y katakana. FastAPI escucha únicamente en `127.0.0.1`. Los archivos de la interfaz y el progreso se quedan en el equipo, sin cuentas ni telemetría.
 
+La [demostración en GitHub Pages](https://aaronquinonez.github.io/kana/) permite revisar la interfaz y probar sus ejercicios usando datos de ejemplo en memoria. Comparte la interfaz de la aplicación local y reinicia la demostración al recargar la página.
+
 ## Arranque
 
 Se necesita Python **3.11 o posterior**. En Ubuntu, la instalación de Python debe incluir `venv` (paquete `python3-venv` con el Python del sistema).
