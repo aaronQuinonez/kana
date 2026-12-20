@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kana · Repaso de japonés</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+  <header class="site-header">
+    <div class="frame site-bar">
+      <a class="brand" href="/" data-route>
+        <span class="brand-symbol" aria-hidden="true" lang="ja">あ</span>
+        <span>Kana</span>
+      </a>
+      <nav aria-label="Pantallas">
+        <a href="/" data-route>Inicio</a>
+        <a href="/practica" data-route>Práctica</a>
+        <a href="/progreso" data-route>Progreso</a>
+        <a href="/ajustes" data-route>Ajustes</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame" id="main" tabindex="-1">
+    <p class="notice" role="status">Cargando Kana…</p>
+  </main>
+  <div id="message" class="toast" role="status" hidden></div>
+</body>
+</html>

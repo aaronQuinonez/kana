@@ -1,0 +1,605 @@
+// Las rutas indican qué pantalla se muestra. El estado académico vive en SQLite.
+const main = document.querySelector("#main");
+const message = document.querySelector("#message");
+const routes = {
+  "/": home, "/practica": practice, "/progreso": progress,
+  "/ajustes": settings, "/nivel": placement, "/sesion": resume,
+};
+const groups = {
+  base: "Básicos", dakuten: "Dakuten", handakuten: "Handakuten",
+  yoon: "Yōon", "yoon-voiced": "Yōon sonoros", extended: "Extendidas",
+};
+const scripts = {hiragana: "Hiragana", katakana: "Katakana"};
+const instructions = {
+  recognize: "Elige el rōmaji de este kana.",
+  recall: "Elige el kana que corresponde a este rōmaji.",
+  write: "Escribe el rōmaji de este kana.",
+};
+
+// screen guarda la pregunta o el resultado que se ve en la sesión actual.
+let screen = null;
+let busy = false;             // Evita procesar dos clics en la misma acción.
+let revision = 0;             // Permite descartar respuestas de una pantalla anterior.
+let messageTimer = 0;         // Identificador del temporizador del aviso breve.
+
+function el(tag, className = "", content = "") {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content) element.textContent = content;
+  return element;
+}
+
+function link(label, href, className = "") {
+  const item = el("a", className, label);
+  item.href = href;
+  item.dataset.route = "";
+  return item;
+}
+
+function button(label, action, className = "button primary") {
+  const item = el("button", className, label);
+  item.type = "button";
+  item.addEventListener("click", action);
+  return item;
+}
+
+function heading(title, description) {
+  const section = el("div", "page-heading");
+  section.append(el("h1", "", title), el("p", "muted", description));
+  return section;
+}
+
+function kana(text, className = "") {
+  const symbol = el("span", className, text);
+  symbol.lang = "ja";
+  return symbol;
+}
+
+function panel(title, className = "panel") {
+  const element = el("section", className);
+  element.append(el("h2", "", title));
+  return element;
+}
+
+async function api(path, method = "GET", data = undefined) {
+  const response = await fetch(`/api${path}`, {
+    method,
+    headers: data === undefined ? {} : {"Content-Type": "application/json"},
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const body = await response.json();
+  if (!response.ok) {
+    const error = new Error(typeof body.detail === "string" ? body.detail : "Revisa los datos e inténtalo otra vez.");
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+function notify(text, error = false) {
+  window.clearTimeout(messageTimer);
+  message.hidden = false;
+  message.setAttribute("role", error ? "alert" : "status");
+  message.textContent = text;
+  messageTimer = window.setTimeout(() => { message.hidden = true; }, 5000);
+}
+
+async function action(control, operation) {
+  if (busy) return;
+  busy = true;
+  if (control) control.disabled = true;
+  try {
+    await operation();
+  } catch (error) {
+    notify(error.message || "No se pudo acceder al servidor local.", true);
+    if (error.status === 409) await go("/");
+  } finally {
+    if (control) control.disabled = false;
+    busy = false;
+  }
+}
+
+function syncNav() {
+  for (const anchor of document.querySelectorAll("nav a")) {
+    if (anchor.pathname === location.pathname) anchor.setAttribute("aria-current", "page");
+    else anchor.removeAttribute("aria-current");
+  }
+}
+
+async function go(path, replace = false) {
+  if (location.pathname !== path) {
+    if (replace) history.replaceState({}, "", path);
+    else history.pushState({}, "", path);
+  }
+  await drawRoute();
+}
+
+async function drawRoute() {
+  const id = ++revision;
+  screen = null;
+  syncNav();
+  const loading = el("p", "notice", "Cargando…");
+  loading.setAttribute("role", "status");
+  main.replaceChildren(loading);
+  try {
+    const view = await (routes[location.pathname] || home)();
+    if (id === revision) {
+      main.replaceChildren(view);
+      focusView();
+    }
+  } catch (error) {
+    if (id !== revision) return;
+    const block = panel("No se pudo cargar la pantalla");
+    block.append(el("p", "muted", error.message), button("Reintentar", drawRoute));
+    main.replaceChildren(block);
+    focusView();
+  }
+}
+
+function focusView() {
+  const focus = main.querySelector("[data-focus]") || main.querySelector("h1") || main;
+  if (!focus.matches("input, button, a, [tabindex]")) focus.tabIndex = -1;
+  focus.focus();
+}
+
+async function start(mode, selection = {}) {
+  const page = await api("/sessions", "POST", {mode, ...selection});
+  if (location.pathname !== "/sesion") history.pushState({}, "", "/sesion");
+  ++revision;
+  syncNav();
+  showSession(page);
+}
+
+function tile(label, value, detail = "") {
+  const item = el("div", "stat-tile");
+  item.append(el("span", "stat-label", label), el("strong", "", String(value)));
+  if (detail) item.append(el("span", "muted", detail));
+  return item;
+}
+
+function dateLabel(value) {
+  // La API entrega la fecha de estudio local. Usar medianoche local evita mover el día.
+  return new Intl.DateTimeFormat("es", {weekday: "long", day: "numeric", month: "long"})
+    .format(new Date(`${value}T00:00:00`));
+}
+
+async function home() {
+  const data = await api("/home");
+  const view = el("div", "stack");
+  const hero = el("section", "hero");
+  hero.append(el("p", "day-label", dateLabel(data.day)));
+  hero.append(el("h1", "", "Tu sesión de hoy"));
+  const description = data.reviews || data.new
+    ? `${data.reviews} repasos + ${data.new} nuevas`
+    : "No tienes tarjetas programadas para hoy.";
+  hero.append(el("p", "hero-summary", description));
+  const controls = el("div", "actions");
+  controls.append(data.reviews || data.new
+    ? button("Sesión de hoy  →", (event) => action(event.currentTarget, () => start("today")))
+    : link("Ir a Práctica", "/practica", "button primary"));
+  if (data.due) {
+    controls.append(button("Solo repasos", (event) => action(event.currentTarget, () => start("reviews")), "button secondary"));
+  }
+  hero.append(controls);
+  view.append(hero);
+
+  if (data.backlog) {
+    view.append(el("p", "notice warning", `Tienes ${data.due} repasos pendientes. Puedes empezar con una sesión solo de repasos.`));
+  }
+  if (!data.placement_done) {
+    const level = panel("Prueba de nivel");
+    level.append(el("p", "muted", "Coloca los kana básicos en el cajón que corresponde a tus respuestas."),
+      link("Ir a la prueba", "/nivel", "button secondary"));
+    view.append(level);
+  }
+  const stats = el("div", "stats-row");
+  stats.append(tile("Racha", data.streak, data.streak === 1 ? "día seguido" : "días seguidos"),
+    tile("Repasos pendientes", data.due),
+    tile("Nuevas en esta sesión", data.new));
+  view.append(stats);
+  return view;
+}
+
+async function placement() {
+  const data = await api("/home");
+  const view = el("div", "narrow stack");
+  view.append(heading("Prueba de nivel", "Hiragana y katakana básicos."));
+  const card = panel(data.placement_done ? "Prueba cerrada" : `${data.placement_total} kana, en cualquier orden`);
+  if (data.placement_done) {
+    card.append(link("Ir a Inicio", "/", "button primary"));
+  } else {
+    card.append(el("p", "muted", "Escribe el rōmaji de cada kana. Si no lo sabes, puedes pasar a la siguiente pregunta."));
+    if (data.placement_seen) card.append(el("p", "", `${data.placement_seen} ya respondidos.`));
+    const controls = el("div", "actions");
+    controls.append(
+      button(data.placement_seen ? "Continuar la prueba" : "Empezar la prueba",
+        (event) => action(event.currentTarget, () => start("placement"))),
+      button("Saltar", (event) => action(event.currentTarget, async () => {
+        await api("/placement/skip", "POST");
+        await go("/");
+      }), "button secondary"),
+    );
+    card.append(controls);
+  }
+  view.append(card);
+  return view;
+}
+
+function filters(title, values, selected) {
+  const field = el("fieldset", "filter-field");
+  field.append(el("legend", "", title));
+  for (const [value, label] of Object.entries(values)) {
+    const wrapper = el("label", "filter");
+    const input = el("input");
+    input.type = "checkbox";
+    input.value = value;
+    input.checked = selected.includes(value);
+    wrapper.append(input, el("span", "", label));
+    field.append(wrapper);
+  }
+  return field;
+}
+
+function checked(field) {
+  return Array.from(field.querySelectorAll("input:checked"), (input) => input.value);
+}
+
+async function practice() {
+  const data = await api("/progress");
+  const view = el("div", "stack");
+  view.append(heading("Práctica libre", "Elige qué kana practicar. Cada respuesta cuenta para el repaso."));
+  const regular = panel("Elige los grupos");
+  const scriptField = filters("Silabarios", scripts, Object.keys(scripts));
+  const groupField = filters("Grupos", groups, ["base"]);
+  regular.append(scriptField, groupField, button("Empezar práctica", (event) => action(event.currentTarget, () => {
+    return start("practice", {scripts: checked(scriptField), groups: checked(groupField)});
+  })));
+  const paired = panel("Parecidas");
+  paired.append(el("p", "muted", data.confusions.length
+    ? `${data.confusions.length} pares registrados en Mis confusiones.`
+    : "Aquí aparecerán los kana que confundas al responder."));
+  const practicePairs = button("Practicar mis confusiones", (event) => action(event.currentTarget, () => start("similar")), "button secondary");
+  practicePairs.disabled = data.confusions.length === 0;
+  paired.append(practicePairs);
+  const columns = el("div", "two-columns");
+  columns.append(regular, paired);
+  view.append(columns);
+  return view;
+}
+
+async function resume() {
+  const state = await api("/sessions/current");
+  if (state) return sessionView(state);
+  const view = panel("Sesión de repaso");
+  view.append(el("p", "muted", "Empieza una sesión desde Inicio o Práctica."), link("Ir a Inicio", "/", "button primary"));
+  return view;
+}
+
+function sessionView(state) {
+  screen = state;
+  const wrapper = el("div", "narrow stack");
+  if (state.stage === "summary") return summaryView(state);
+  const header = el("div", "session-header");
+  const name = state.mode === "placement" ? "Prueba de nivel" : "Sesión de repaso";
+  header.append(el("h1", "", name), button("Terminar", (event) => sessionAction(event, "finish"), "button text"));
+  const track = el("progress");
+  track.max = state.total;
+  track.value = state.done;
+  track.setAttribute("aria-label", "Tarjetas respondidas");
+  const marker = el("div", "progress-label", `${state.done} de ${state.total}`);
+  if (state.retry) marker.append(el("span", "muted", " · Reintento"));
+  wrapper.append(header, track, marker);
+
+  const card = el("section", "study-card");
+  if (state.stage === "intro") {
+    card.append(el("p", "study-instruction", "Tarjeta nueva"), kana(state.kana, "glyph"),
+      el("p", "romanization", state.romaji), continueButton("Practicar", "present"));
+  } else if (state.stage === "feedback") {
+    const result = el("p", state.correct ? "result good" : "result bad", state.correct ? "Correcto" : "Incorrecto");
+    result.setAttribute("role", "status");
+    card.append(result, kana(state.kana, "glyph"), el("p", "romanization", state.romaji));
+    if (state.mode !== "placement") card.append(el("p", "muted", `Cajón ${state.box}`));
+    card.append(continueButton(state.is_last ? "Ver resumen" : "Continuar", "next"));
+  } else {
+    card.append(el("p", "study-instruction", instructions[state.exercise]));
+    card.append(state.exercise === "recall" ? el("div", "glyph latin", state.prompt) : kana(state.prompt, "glyph"));
+    if (state.options.length) card.append(optionButtons(state));
+    else card.append(answerForm());
+    card.append(button("No sé", (event) => submitAnswer(event.currentTarget, null), "button text"));
+  }
+  wrapper.append(card);
+  return wrapper;
+}
+
+function optionButtons(state) {
+  const grid = el("div", "option-grid");
+  for (const [index, label] of state.options.entries()) {
+    const control = button("", (event) => submitAnswer(event.currentTarget, label), "option");
+    control.dataset.option = String(index + 1);
+    control.append(el("kbd", "", String(index + 1)));
+    control.append(state.exercise === "recall" ? kana(label, "option-label") : el("span", "", label));
+    grid.append(control);
+  }
+  return grid;
+}
+
+function answerForm() {
+  const form = el("form", "answer-form");
+  const label = el("label", "input-label", "Tu respuesta");
+  const input = el("input");
+  input.type = "text";
+  input.name = "romaji";
+  input.required = true;
+  input.autocomplete = "off";
+  input.autocapitalize = "none";
+  input.spellcheck = false;
+  input.maxLength = 80;
+  input.dataset.focus = "";
+  input.placeholder = "Rōmaji";
+  const send = el("button", "button primary", "Comprobar");
+  send.type = "submit";
+  label.append(input);
+  form.append(label, send);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (input.value.trim()) submitAnswer(send, input.value.trim());
+  });
+  return form;
+}
+
+function continueButton(label, command) {
+  const control = button(label, (event) => sessionAction(event, command));
+  control.dataset.continue = "";
+  control.dataset.focus = "";
+  return control;
+}
+
+function showSession(state) {
+  main.replaceChildren(sessionView(state));
+  focusView();
+}
+
+function sessionAction(event, command) {
+  return action(event.currentTarget, async () => {
+    const state = await api(`/sessions/${screen.session}/${command}`, "POST");
+    if (location.pathname === "/sesion") showSession(state);
+  });
+}
+
+function submitAnswer(control, answer) {
+  return action(control, async () => {
+    const state = await api(`/sessions/${screen.session}/answer`, "POST", {token: screen.token, answer});
+    if (location.pathname === "/sesion") showSession(state);
+  });
+}
+
+function summaryView(state) {
+  const view = el("div", "narrow stack");
+  view.append(heading(state.attempts ? "Sesión terminada" : "Sesión sin respuestas",
+    state.total ? `${state.done} de ${state.total} tarjetas respondidas.` : "No hay tarjetas para esta selección."));
+  const stats = el("div", "stats-row");
+  stats.append(tile("Aciertos", state.correct, `de ${state.attempts} respuestas`),
+    tile("Tarjetas nuevas", state.new), tile("Errores", state.attempts - state.correct));
+  view.append(stats);
+  if (state.mistakes.length) {
+    const mistakes = panel("Lo que más falló");
+    const list = el("ul", "record-list");
+    for (const row of state.mistakes) {
+      const item = el("li");
+      item.append(kana(row.kana, "record-glyph"), el("span", "", row.romaji),
+        el("strong", "", String(row.count)));
+      list.append(item);
+    }
+    mistakes.append(list);
+    view.append(mistakes);
+  }
+  view.append(link("Volver a Inicio", "/", "button primary fit"));
+  return view;
+}
+
+function boxLegend(intervals) {
+  const legend = el("ul", "legend");
+  for (const [box, days] of intervals.entries()) {
+    const label = box === 0 ? "Nuevo" : box === intervals.length - 1 ? `Dominado · ${days} d` : `Cajón ${box} · ${days} d`;
+    const item = el("li");
+    const swatch = el("span", `swatch box-${box}`, String(box));
+    swatch.setAttribute("aria-hidden", "true");
+    item.append(swatch, el("span", "", label));
+    legend.append(item);
+  }
+  return legend;
+}
+
+function kanaGrid(cards, unlocked, script) {
+  const section = panel(scripts[script]);
+  for (const [group, label] of Object.entries(groups)) {
+    const rows = cards.filter((row) => row.script === script && row.group === group);
+    if (!rows.length) continue;
+    const title = el("h3", "group-title", label);
+    if (!unlocked.includes(`${script}:${group}`)) {
+      title.append(el("span", "lock-label", " · Nuevas bloqueadas"));
+    }
+    const grid = el("ul", "kana-grid");
+    for (const row of rows) {
+      const item = el("li", `kana-cell box-${row.box}`);
+      item.title = `${row.kana} · ${row.romaji} · Cajón ${row.box}`;
+      item.append(kana(row.kana, "cell-symbol"), el("span", "cell-romaji", row.romaji),
+        el("span", "sr-only", `Cajón ${row.box}`));
+      grid.append(item);
+    }
+    section.append(title, grid);
+  }
+  return section;
+}
+
+function progressRecords(data, glyphs) {
+  const columns = el("div", "two-columns");
+  const failed = panel(`Top ${data.top_failures} más fallados`);
+  const pairs = panel("Mis confusiones");
+  const count = new Intl.NumberFormat("es");
+  const attempts = el("ul", "record-list");
+  for (const failure of data.failures) {
+    const card = glyphs.get(failure.item_id);
+    if (!card) continue;
+    const row = el("li");
+    row.append(kana(card.kana, "record-glyph"), el("span", "", card.romaji),
+      el("strong", "", count.format(failure.count)));
+    attempts.append(row);
+  }
+  failed.append(attempts.childElementCount ? attempts : el("p", "muted", "Todavía no hay errores registrados."));
+  const table = el("table");
+  const caption = el("caption", "sr-only", "Pares de kana confundidos");
+  const head = el("thead");
+  const titles = el("tr");
+  for (const title of ["Mostrado", "Respondí", "Veces"]) {
+    const cell = el("th", "", title);
+    cell.scope = "col";
+    titles.append(cell);
+  }
+  head.append(titles);
+  const body = el("tbody");
+  for (const confusion of data.confusions) {
+    const shown = glyphs.get(confusion.shown_id);
+    const answered = glyphs.get(confusion.answered_id);
+    if (!shown || !answered) continue;
+    const row = el("tr");
+    for (const item of [shown, answered]) {
+      const cell = el("td");
+      cell.append(kana(item.kana, "record-glyph"), el("span", "muted", item.romaji));
+      row.append(cell);
+    }
+    row.append(el("td", "", count.format(confusion.count)));
+    body.append(row);
+  }
+  table.append(caption, head, body);
+  pairs.append(body.childElementCount ? table : el("p", "muted", "Todavía no hay confusiones registradas."));
+  columns.append(failed, pairs);
+  return columns;
+}
+
+async function progress() {
+  const data = await api("/progress");
+  const view = el("div", "stack");
+  view.append(heading("Progreso", "Los colores indican el cajón de cada kana."));
+  const stats = el("div", "stats-row");
+  for (const [key, name] of Object.entries(scripts)) {
+    const rows = data.cards.filter((row) => row.script === key);
+    const mastered = rows.filter((row) => row.box === data.mastered_box).length;
+    stats.append(tile(name, `${Math.round(mastered / rows.length * 100)} %`, `${mastered} de ${rows.length} dominados`));
+  }
+  stats.append(tile("Racha", data.streak, data.streak === 1 ? "día seguido" : "días seguidos"));
+  view.append(stats, boxLegend(data.intervals));
+  for (const key of Object.keys(scripts)) view.append(kanaGrid(data.cards, data.unlocked, key));
+  view.append(progressRecords(data, new Map(data.cards.map((row) => [row.id, row]))));
+  return view;
+}
+
+function numberField(labelText, value, minimum, maximum) {
+  const label = el("label", "input-label", labelText);
+  const input = el("input");
+  input.type = "number";
+  input.required = true;
+  input.value = value;
+  input.min = minimum;
+  input.max = maximum;
+  label.append(input);
+  return {label, input};
+}
+
+async function settings() {
+  const data = await api("/settings");
+  const view = el("div", "stack");
+  view.append(heading("Ajustes", "Configura tus sesiones y las copias de tu progreso."));
+  const preferences = panel("Sesiones");
+  const form = el("form", "settings-form");
+  const fresh = numberField("Tarjetas nuevas por día", data.new_per_day, 0, data.new_max);
+  const size = numberField("Tamaño de sesión", data.session_size, 1, data.session_max);
+  const save = el("button", "button primary", "Guardar ajustes");
+  save.type = "submit";
+  form.append(fresh.label, size.label, save);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    action(save, async () => {
+      await api("/settings", "PUT", {new_per_day: fresh.input.valueAsNumber, session_size: size.input.valueAsNumber});
+      notify("Ajustes guardados.");
+    });
+  });
+  preferences.append(form, el("p", "muted", `El día de estudio empieza a las ${String(data.day_starts_hour).padStart(2, "0")}:00.`));
+  const backups = panel("Copias de progreso");
+  backups.append(el("p", "muted", `Copia local cada ${data.backup_days} días en data/backups/. Se conservan ${data.backup_keep}.`));
+  const controls = el("div", "actions");
+  const exportLink = el("a", "button secondary", "Exportar JSON");
+  exportLink.href = "/api/export";
+  const filePicker = el("input");
+  filePicker.type = "file";
+  filePicker.accept = ".json,application/json";
+  filePicker.hidden = true;
+  const importButton = button("Importar JSON", () => filePicker.click(), "button secondary");
+  filePicker.addEventListener("change", () => action(importButton, async () => {
+    const file = filePicker.files[0];
+    if (!file) return;
+    filePicker.value = "";
+    let snapshot;
+    try {
+      snapshot = JSON.parse(await file.text());
+    } catch {
+      throw new Error("El archivo seleccionado no contiene JSON válido.");
+    }
+    if (!window.confirm("¿Reemplazar el progreso y los ajustes con esta copia?")) return;
+    await api("/import", "POST", snapshot);
+    await drawRoute();
+    notify("Progreso importado.");
+  }));
+  controls.append(exportLink, importButton, filePicker);
+  backups.append(controls);
+  const reset = panel("Reiniciar progreso");
+  reset.append(el("p", "muted", "Vuelve a empezar con los cajones vacíos y la prueba de nivel disponible."),
+    button("Reiniciar progreso", (event) => action(event.currentTarget, async () => {
+      if (!window.confirm("¿Borrar tu progreso, historial y confusiones?")) return;
+      await api("/reset", "POST", {confirm: true});
+      await go("/nivel");
+      notify("Progreso reiniciado.");
+    }), "button danger"));
+  view.append(preferences, backups, reset);
+  return view;
+}
+
+document.addEventListener("click", (event) => {
+  const anchor = event.target.closest("a[data-route]");
+  if (!anchor || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  event.preventDefault();
+  go(anchor.pathname);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (location.pathname !== "/sesion" || event.repeat || busy || !screen) return;
+  if (event.target.matches("input, textarea, select")) return;
+  if (screen.stage === "question" && /^[1-4]$/.test(event.key)) {
+    const choice = main.querySelector(`[data-option="${event.key}"]`);
+    if (choice) {
+      event.preventDefault();
+      choice.click();
+    }
+  }
+  if (event.key === "Enter" && !event.target.closest("a, button")) {
+    const control = main.querySelector("[data-continue]");
+    if (control) {
+      event.preventDefault();
+      control.click();
+    }
+  }
+});
+
+window.addEventListener("popstate", drawRoute);
+
+// Primer arranque. Si el servidor no responde, la pantalla muestra cómo reintentar.
+if (location.pathname === "/" && !sessionStorage.getItem("kana.welcome")) {
+  try {
+    const initial = await api("/home");
+    sessionStorage.setItem("kana.welcome", "seen");
+    if (!initial.placement_done) history.replaceState({}, "", "/nivel");
+  } catch {
+    // drawRoute muestra un aviso recuperable en la página.
+  }
+}
+await drawRoute();

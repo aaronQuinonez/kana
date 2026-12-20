@@ -1,0 +1,11 @@
+*.[Pp][Dd][Ff]
+/data/
+__pycache__/
+.venv/
+venv/
+.env/
+env/
+.virtualenv/
+virtualenv/
+
+/wheelhouse/
