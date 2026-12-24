@@ -1,0 +1,15 @@
+# GitHub Pages construye la demo desde la raíz de main.
+exclude:
+  - content
+  - libros
+  - data
+  - docs
+  - tests
+  - README.md
+  - AGENTS.md
+  - requirements.txt
+  - run.sh
+  - run.bat
+  - launch.py
+  - "app/*.py"
+  - "**/*.[Pp][Dd][Ff]"

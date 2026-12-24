@@ -62,6 +62,7 @@ class StudyTests(TestCase):
         self.assertGreater(len(self.study.progress()["confusions"]), 1)
 
     def test_learn_retry_save_and_prioritize_next_day(self):
+        self.store.set_values({"new_per_day_vocab": 0})
         self.study.skip_placement()
         page = self.study.start("today", (), ())
         session = page["session"]

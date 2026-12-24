@@ -196,3 +196,35 @@ th:last-child, td:last-child { text-align: right; }
   .stat-label { font-size: .8rem; overflow-wrap: anywhere; }
   .stat-tile .muted { font-size: .73rem; }
 }
+
+/* Lecciones y fichas de vocabulario */
+.word-glyph, .meaning, .option, .word-row, .personal-note, .record-list li { overflow-wrap: anywhere; }
+.word-glyph { font-size: clamp(2rem, 7vw, 4rem); line-height: 1.35; font-weight: 650; }
+.meaning { font-size: clamp(1.25rem, 4vw, 1.9rem); font-weight: 650; }
+.personal-note { white-space: pre-wrap; color: var(--muted); }
+.words, .word-form, .lesson-grid { width: 100%; min-width: 0; }
+.word-form, .lesson-grid { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lesson-grid { column-gap: 2.5rem; }
+.lesson-bar { display: grid; align-items: center; gap: .7rem; grid-template-columns: auto minmax(0, 1fr) 4rem; }
+.lesson-bar span { text-align: right; font-variant-numeric: tabular-nums; }
+.word-row { border-top: 1px solid var(--line); }
+.word-row summary { display: grid; cursor: pointer; gap: .7rem; align-items: center; padding: 1rem .25rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr) auto; }
+.word-row summary:hover { background: var(--accent-soft); }
+.word-row .word-form { padding: .5rem .25rem 1.25rem; align-items: end; }
+.word-action { font-weight: 650; color: var(--accent); }
+select, textarea { min-width: 0; max-width: 100%; color: var(--ink); background: var(--bg); font: inherit;
+  padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .63rem; min-height: 2.78rem; }
+textarea { resize: vertical; min-height: 5rem; }
+.actions, .stack > *, .panel > *, .word-form > *, .study-card > *, .record-list li > * { min-width: 0; max-width: 100%; }
+.study-card, .panel { grid-template-columns: minmax(0, 1fr); }
+.settings-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 48rem) {
+  .site-bar { flex-wrap: wrap; padding-block: .6rem; }
+  .word-row summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .word-form, .settings-form, .lesson-grid { grid-template-columns: minmax(0, 1fr); }
+  .session-header { flex-wrap: wrap; }
+  .option-grid { grid-template-columns: minmax(0, 1fr); }
+  .record-list li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .answer-form { flex-wrap: wrap; }
+}

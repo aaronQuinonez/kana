@@ -25,6 +25,18 @@ class EngineTests(unittest.TestCase):
         self.config = load_config()
         self.clock = FakeClock()
 
+    def test_mixed_limits_and_speed(self):
+        from app.engine import mixed_session
+        now = self.clock.now()
+        old = Card("old", 1, now.date() - timedelta(days=1))
+        recent = Card("recent", 1, now.date())
+        pools = [(["a", "b", "c"], 2), (["d", "e"], 1)]
+        self.assertEqual(mixed_session([recent, old], pools, now.date(), 5),
+                         ("old", "recent", "a", "d", "b"))
+        self.assertEqual(mixed_session([recent, old], pools, now.date(), 1), ("old",))
+        for ms, expected in [(8000, 2), (8001, 1)]:
+            self.assertEqual(grade(old, True, ms, now, self.config, fast_ms=8000).box, expected)
+
     def test_sixty_days(self):
         card = Card("card")
         start = self.clock.now().date()

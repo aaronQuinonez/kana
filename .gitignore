@@ -1,5 +1,6 @@
 *.[Pp][Dd][Ff]
 /data/
+/content/
 __pycache__/
 .venv/
 venv/

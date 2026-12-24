@@ -25,10 +25,13 @@ from .study import SessionExpired, Study
 HOST = "127.0.0.1"                                  # Dirección fija de loopback del equipo.
 PORT = 8765                                        # Puerto local predeterminado.
 STATIC = Path(__file__).resolve().parent / "static"  # Archivos que se envían al navegador.
-PAGES = ("/", "/sesion", "/practica", "/progreso", "/ajustes", "/nivel")
+PAGES = ("/", "/sesion", "/practica", "/progreso", "/ajustes", "/nivel", "/vocabulario", "/mis-palabras")
 
 
 class SessionInput(BaseModel):
+    kind: str = "kana"
+    lessons: tuple[int, ...] = ()
+    stuck: bool = False
     mode: str                 # Origen de las tarjetas para esta sesión.
     scripts: tuple[str, ...] = ()  # Silabarios marcados en la práctica libre.
     groups: tuple[str, ...] = ()   # Grupos marcados en la práctica libre.
@@ -36,10 +39,23 @@ class SessionInput(BaseModel):
 
 class AnswerInput(BaseModel):
     token: str                 # Identificador de la pregunta que se está contestando.
-    answer: str | None = Field(max_length=80)  # Respuesta o None para «No sé».
+    answer: str | None = Field(max_length=500)  # Respuesta o None para «No sé».
+
+
+class NoteInput(BaseModel):
+    note: str = ""
+
+
+class WordInput(NoteInput):
+    jp: str = ""
+    reading: str
+    es: str
+    pos: str = ""
 
 
 class PreferencesInput(BaseModel):
+    new_per_day_vocab: int | None = Field(None, strict=True)
+    stuck_threshold: int | None = Field(None, strict=True)
     new_per_day: int = Field(strict=True)   # Cupo diario que guardará SQLite.
     session_size: int = Field(strict=True)  # Tarjetas distintas por sesión.
 
@@ -111,6 +127,32 @@ def create_app(data_dir: Path = ROOT / "data", clock: Clock | None = None,
     def home():
         return study.home()
 
+    @app.get("/api/vocabulary")
+    def vocabulary(lesson: int | None = None):
+        return study.vocabulary(lesson)
+
+    @app.post("/api/vocabulary/visited")
+    def visited():
+        study.mark_visited()
+        return {"ok": True}
+
+    @app.post("/api/words")
+    def add_word(body: WordInput):
+        return study.save_word(None, body.model_dump(exclude={"note"}), body.note)
+
+    @app.put("/api/words/{key}")
+    def edit_word(key: str, body: WordInput):
+        return study.save_word(key, body.model_dump(exclude={"note"}), body.note)
+
+    @app.delete("/api/words/{key}")
+    def delete_word(key: str):
+        study.delete_word(key)
+        return {"ok": True}
+
+    @app.put("/api/notes/{key}")
+    def note(key: str, body: NoteInput):
+        return study.save_word(key, None, body.note)
+
     @app.get("/api/progress")
     def progress():
         return study.progress()
@@ -121,7 +163,7 @@ def create_app(data_dir: Path = ROOT / "data", clock: Clock | None = None,
 
     @app.put("/api/settings")
     def save_preferences(body: PreferencesInput):
-        return study.update_preferences(body.new_per_day, body.session_size)
+        return study.update_preferences(**body.model_dump())
 
     @app.get("/api/export")
     def export_progress():
@@ -153,7 +195,7 @@ def create_app(data_dir: Path = ROOT / "data", clock: Clock | None = None,
 
     @app.post("/api/sessions")
     def start_session(body: SessionInput):
-        return study.start(body.mode, body.scripts, body.groups)
+        return study.start(**body.model_dump())
 
     @app.post("/api/sessions/{session_id}/present")
     def present(session_id: str):

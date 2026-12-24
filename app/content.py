@@ -18,7 +18,7 @@ SCRIPTS = ("hiragana", "katakana")
 class Item:
     id: str                   # Identificador estable de un ítem en la base de datos.
     tipo: str                 # Tipo de ítem al que un ejercicio puede apuntar.
-    datos: dict[str, str]     # Texto del ítem, como la grafía y el silabario.
+    datos: dict[str, str | int]     # Texto del ítem, como la grafía y el silabario.
 
 
 @dataclass(frozen=True)

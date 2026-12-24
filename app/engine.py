@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from itertools import islice, zip_longest
 from typing import Iterable
 
 from .clock import study_day
@@ -25,7 +26,7 @@ class Card:
 
 
 def grade(card: Card, correct: bool, elapsed_ms: int, now: datetime, config: Config,
-          *, retry: bool = False) -> Card:
+          *, retry: bool = False, fast_ms: int | None = None) -> Card:
     """Mueve la tarjeta y agenda su siguiente repaso, usando la hora recibida."""
     if retry:
         # El reintento es práctico. La primera respuesta ya agendó el día siguiente.
@@ -34,7 +35,7 @@ def grade(card: Card, correct: bool, elapsed_ms: int, now: datetime, config: Con
     box = card.box
     if not correct:
         box = config.failure_box
-    elif elapsed_ms <= config.fast_ms:
+    elif elapsed_ms <= (config.fast_ms if fast_ms is None else fast_ms):
         box = min(box + 1, config.mastered_box)
     # Un acierto lento en el cajón 0 ya fue presentado y vuelve como repaso.
     days = config.intervals_days[box] if box else config.new_retry_days
@@ -45,15 +46,19 @@ def grade(card: Card, correct: bool, elapsed_ms: int, now: datetime, config: Con
     )
 
 
+def assign_box(card: Card, box: int, now: datetime, config: Config) -> Card:
+    """Agenda una colocación sin simular un repaso."""
+    day = study_day(now, config.day_starts_hour)
+    return replace(card, box=box, last_seen=now, first_seen=card.first_seen or now,
+                   due_date=day + timedelta(days=config.intervals_days[box]))
+
+
 def place(card: Card, correct: bool, elapsed_ms: int, now: datetime, config: Config) -> Card:
     """Coloca una tarjeta según una respuesta de la prueba de nivel."""
     if not correct:
         return replace(card, last_seen=now)
     box = config.placement_fast_box if elapsed_ms <= config.placement_fast_ms else config.placement_slow_box
-    return replace(
-        card, box=box, last_seen=now, first_seen=card.first_seen or now,
-        due_date=study_day(now, config.day_starts_hour) + timedelta(days=config.intervals_days[box]),
-    )
+    return assign_box(card, box, now, config)
 
 
 def due_cards(cards: Iterable[Card], today: date) -> tuple[Card, ...]:
@@ -63,6 +68,22 @@ def due_cards(cards: Iterable[Card], today: date) -> tuple[Card, ...]:
         (card for card in unique.values() if card.due_date and card.due_date <= today),
         key=lambda card: (card.due_date, not (card.lapses and card.streak == 0), card.item_id),
     ))
+
+
+def mixed_session(cards: Iterable[Card], pools: Iterable[tuple[Iterable[str], int]],
+                  today: date, limit: int) -> tuple[str, ...]:
+    """Sirve los vencimientos antes de alternar listas con cupos independientes."""
+    known = {card.item_id: card for card in cards}
+    reviews = [card.item_id for card in due_cards(known.values(), today)[:limit]]
+
+    def fresh(ids):
+        for key in dict.fromkeys(ids):
+            if key not in known or known[key].new:
+                yield key
+
+    streams = [islice(fresh(ids), quota) for ids, quota in pools]
+    alternating = (key for row in zip_longest(*streams) for key in row if key is not None)
+    return (*reviews, *islice(alternating, limit - len(reviews)))
 
 
 def build_session(cards: Iterable[Card], eligible: Iterable[str], today: date,

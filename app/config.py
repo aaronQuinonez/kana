@@ -15,6 +15,13 @@ class Config:
     intervals_days: tuple[int, ...]
     new_retry_days: int         # Espera si una tarjeta nueva tuvo un acierto lento.
     fast_ms: int                # Límite de un acierto rápido al estudiar.
+    vocab_fast_ms: int         # Tiempo para subir una palabra.
+    new_per_day_vocab: int     # Cupo independiente de palabras.
+    stuck_threshold: int       # Fallos que marcan una ficha atascada.
+    quiz_size: int             # Palabras de la prueba rápida.
+    quiz_pass: int             # Aciertos para colocar el resto de la lección.
+    quiz_fast_box: int         # Destino de un acierto rápido.
+    quiz_slow_box: int         # Destino de un acierto lento o inferido.
     placement_fast_ms: int      # Límite de rapidez durante la prueba de nivel.
     placement_fast_box: int     # Cajón inicial de un acierto rápido en la prueba.
     placement_slow_box: int     # Cajón inicial de un acierto lento en la prueba.
@@ -60,6 +67,8 @@ def load_config(path: Path = ROOT / "config.json") -> Config:
         or any(days <= 0 for days in config.intervals_days[1:])
         or not 0 <= config.day_starts_hour <= 23
         or not 0 <= config.new_per_day <= config.new_per_day_max
+        or not 0 <= config.new_per_day_vocab <= config.new_per_day_max
+        or not 1 <= config.quiz_pass <= config.quiz_size
         or not 1 <= config.session_size <= config.session_size_max
         or not 2 <= config.options_count <= 4
         or not 1 <= config.unlock_percent <= 100
@@ -67,10 +76,11 @@ def load_config(path: Path = ROOT / "config.json") -> Config:
         or not 0 <= config.retry_gap[0] <= config.retry_gap[1]
         or any(not 1 <= box <= config.mastered_box for box in (
             config.placement_fast_box, config.placement_slow_box, config.failure_box,
+            config.quiz_fast_box, config.quiz_slow_box,
             config.unlock_min_box, config.advanced_from_box,
         ))
         or any(value <= 0 for value in (
-            config.new_retry_days, config.fast_ms, config.placement_fast_ms,
+            config.new_retry_days, config.vocab_fast_ms, config.stuck_threshold, config.fast_ms, config.placement_fast_ms,
             config.backlog_multiplier, config.top_failures, config.backup_interval_days,
             config.backup_keep, config.backup_check_seconds,
         ))

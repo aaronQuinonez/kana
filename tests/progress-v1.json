@@ -1,0 +1,41 @@
+{
+  "items_state": [
+    {
+      "item_id": "kana-hiragana-3042",
+      "box": 1,
+      "due_date": "2026-01-02",
+      "streak": 0,
+      "lapses": 1,
+      "first_seen": "2026-01-02T12:00:00",
+      "last_seen": "2026-01-02T12:00:00"
+    }
+  ],
+  "review_log": [
+    {
+      "id": 1,
+      "item_id": "kana-hiragana-3042",
+      "ts": "2026-01-02T12:00:00",
+      "study_date": "2026-01-02",
+      "exercise": "recognize",
+      "correct": 0,
+      "response_ms": 7200,
+      "answer": "i",
+      "introduced": 1
+    }
+  ],
+  "confusions": [
+    {
+      "shown_id": "kana-hiragana-3042",
+      "answered_id": "kana-hiragana-3044",
+      "count": 1,
+      "last_ts": "2026-01-02T12:00:00"
+    }
+  ],
+  "settings": {
+    "new_per_day": 7,
+    "placement_done": true,
+    "session_size": 30,
+    "unlocked_groups": []
+  },
+  "schema_version": 1
+}

@@ -3,6 +3,7 @@ const main = document.querySelector("#main");
 const message = document.querySelector("#message");
 const preview = document.body.hasAttribute("data-preview");
 const routes = {
+  "/vocabulario": vocabulary, "/mis-palabras": myWords,
   "/": home, "/practica": practice, "/progreso": progress,
   "/ajustes": settings, "/nivel": placement, "/sesion": resume,
 };
@@ -12,12 +13,16 @@ const groups = {
 };
 const scripts = {hiragana: "Hiragana", katakana: "Katakana"};
 const instructions = {
+  V1: "Elige el significado de esta palabra.",
+  V2: "Elige la lectura en kana.",
+  V3: "Escribe la lectura en rōmaji.",
   recognize: "Elige el rōmaji de este kana.",
   recall: "Elige el kana que corresponde a este rōmaji.",
   write: "Escribe el rōmaji de este kana.",
 };
 
 // screen guarda la pregunta o el resultado que se ve en la sesión actual.
+let chosenLesson = 1;
 let screen = null;
 let busy = false;             // Evita procesar dos clics en la misma acción.
 let revision = 0;             // Permite descartar respuestas de una pantalla anterior.
@@ -213,7 +218,7 @@ async function home() {
   const stats = el("div", "stats-row");
   stats.append(tile("Racha", data.streak, data.streak === 1 ? "día seguido" : "días seguidos"),
     tile("Repasos pendientes", data.due),
-    tile("Nuevas en esta sesión", data.new));
+    tile("Nuevas en esta sesión", data.new, (data.new - data.new_vocab) + " kana · " + data.new_vocab + " palabras"));
   view.append(stats);
   return view;
 }
@@ -265,13 +270,36 @@ function checked(field) {
 async function practice() {
   const data = await api("/progress");
   const view = el("div", "stack");
-  view.append(heading("Práctica libre", "Elige qué kana practicar. Cada respuesta cuenta para el repaso."));
+  view.append(heading("Práctica libre", "Puedes practicar incluso las lecciones bloqueadas. Cada respuesta cuenta para el repaso."));
   const regular = panel("Elige los grupos");
   const scriptField = filters("Silabarios", scripts, Object.keys(scripts));
   const groupField = filters("Grupos", groups, ["base"]);
-  regular.append(scriptField, groupField, button("Empezar práctica", (event) => action(event.currentTarget, () => {
-    return start("practice", {scripts: checked(scriptField), groups: checked(groupField)});
-  })));
+  const types = el("div", "actions");
+  const lessonNames = Object.fromEntries(data.lessons.map(row => [row.lesson, lessonLabel(row.lesson)]));
+  const lessonField = filters("Lecciones", { ...lessonNames, 0: "Mis palabras" }, ["1"]);
+  const stuck = filters("Filtrar", {stuck: "Solo atascadas"}, []);
+  const typeButtons = new Map();
+  let kind;
+  function selectType(value) {
+    kind = value;
+    scriptField.hidden = groupField.hidden = value !== "kana";
+    lessonField.hidden = value !== "vocab";
+    for (const [key, control] of typeButtons) {
+      control.className = key === value ? "button primary" : "button secondary";
+      control.setAttribute("aria-pressed", String(key === value));
+    }
+  }
+  for (const [key, label] of [["kana", "Kana"], ["vocab", "Vocabulario"]]) {
+    const control = button(label, () => selectType(key));
+    typeButtons.set(key, control);
+    types.append(control);
+  }
+  selectType("kana");
+  regular.append(types, scriptField, groupField, lessonField, stuck,
+    button("Empezar práctica", (event) => action(event.currentTarget, () => start("practice", {
+      kind, scripts: checked(scriptField), groups: checked(groupField),
+      lessons: checked(lessonField).map(Number), stuck: checked(stuck).length > 0,
+    }))));
   const paired = panel("Parecidas");
   paired.append(el("p", "muted", data.confusions.length
     ? `${data.confusions.length} pares registrados en Mis confusiones.`
@@ -298,7 +326,7 @@ function sessionView(state) {
   const wrapper = el("div", "narrow stack");
   if (state.stage === "summary") return summaryView(state);
   const header = el("div", "session-header");
-  const name = state.mode === "placement" ? "Prueba de nivel" : "Sesión de repaso";
+  const name = ({placement: "Prueba de nivel", quiz: "Prueba rápida"})[state.mode] || "Sesión de repaso";
   header.append(el("h1", "", name), button("Terminar", (event) => sessionAction(event, "finish"), "button text"));
   const track = el("progress");
   track.max = state.total;
@@ -310,17 +338,21 @@ function sessionView(state) {
 
   const card = el("section", "study-card");
   if (state.stage === "intro") {
-    card.append(el("p", "study-instruction", "Tarjeta nueva"), kana(state.kana, "glyph"),
-      el("p", "romanization", state.romaji), continueButton("Practicar", "present"));
+    card.append(el("p", "study-instruction", "Tarjeta nueva"));
+    reveal(card, state);
+    card.append(continueButton("Practicar", "present"));
   } else if (state.stage === "feedback") {
     const result = el("p", state.correct ? "result good" : "result bad", state.correct ? "Correcto" : "Incorrecto");
     result.setAttribute("role", "status");
-    card.append(result, kana(state.kana, "glyph"), el("p", "romanization", state.romaji));
+    card.append(result);
+    reveal(card, state);
     if (state.mode !== "placement") card.append(el("p", "muted", `Cajón ${state.box}`));
     card.append(continueButton(state.is_last ? "Ver resumen" : "Continuar", "next"));
   } else {
     card.append(el("p", "study-instruction", instructions[state.exercise]));
-    card.append(state.exercise === "recall" ? el("div", "glyph latin", state.prompt) : kana(state.prompt, "glyph"));
+    if (state.exercise === "V1") card.append(kana(state.prompt, "word-glyph"));
+    else if (["V2", "V3"].includes(state.exercise)) card.append(el("div", "meaning", state.prompt));
+    else card.append(state.exercise === "recall" ? el("div", "glyph latin", state.prompt) : kana(state.prompt, "glyph"));
     if (state.options.length) card.append(optionButtons(state));
     else card.append(answerForm());
     card.append(button("No sé", (event) => submitAnswer(event.currentTarget, null), "button text"));
@@ -335,7 +367,7 @@ function optionButtons(state) {
     const control = button("", (event) => submitAnswer(event.currentTarget, label), "option");
     control.dataset.option = String(index + 1);
     control.append(el("kbd", "", String(index + 1)));
-    control.append(state.exercise === "recall" ? kana(label, "option-label") : el("span", "", label));
+    control.append(["recall", "V2"].includes(state.exercise) ? kana(label, "option-label") : el("span", "", label));
     grid.append(control);
   }
   return grid;
@@ -351,7 +383,7 @@ function answerForm() {
   input.autocomplete = "off";
   input.autocapitalize = "none";
   input.spellcheck = false;
-  input.maxLength = 80;
+  input.maxLength = 500;
   input.dataset.focus = "";
   input.placeholder = "Rōmaji";
   const send = el("button", "button primary", "Comprobar");
@@ -399,12 +431,16 @@ function summaryView(state) {
   stats.append(tile("Aciertos", state.correct, `de ${state.attempts} respuestas`),
     tile("Tarjetas nuevas", state.new), tile("Errores", state.attempts - state.correct));
   view.append(stats);
+  if (state.mode === "quiz") {
+    if (state.inferred) view.append(el("p", "notice", state.inferred + " palabras adicionales han pasado al cajón " + state.quiz_slow_box + "."));
+    view.append(link("Volver a Vocabulario", "/vocabulario", "button secondary fit"));
+  }
   if (state.mistakes.length) {
     const mistakes = panel("Lo que más falló");
     const list = el("ul", "record-list");
     for (const row of state.mistakes) {
       const item = el("li");
-      item.append(kana(row.kana, "record-glyph"), el("span", "", row.romaji),
+      item.append(kana(row.word?.reading || row.kana, "record-glyph"), el("span", "", row.word?.es || row.romaji),
         el("strong", "", String(row.count)));
       list.append(item);
     }
@@ -506,7 +542,11 @@ async function progress() {
     stats.append(tile(name, `${Math.round(mastered / rows.length * 100)} %`, `${mastered} de ${rows.length} dominados`));
   }
   stats.append(tile("Racha", data.streak, data.streak === 1 ? "día seguido" : "días seguidos"));
-  view.append(stats, boxLegend(data.intervals));
+  const totals = el("div", "stats-row");
+  totals.append(tile("Kana dominados", data.cards.filter(row => row.box === data.mastered_box).length, "de " + data.cards.length),
+    tile("Palabras dominadas", data.vocab_mastered, "de " + data.vocab_total),
+    tile("Atascadas", data.stuck.length));
+  view.append(totals, vocabularyProgress(data), stats, boxLegend(data.intervals));
   for (const key of Object.keys(scripts)) view.append(kanaGrid(data.cards, data.unlocked, key));
   view.append(progressRecords(data, new Map(data.cards.map((row) => [row.id, row]))));
   return view;
@@ -530,21 +570,24 @@ async function settings() {
   view.append(heading("Ajustes", "Configura tus sesiones y las copias de tu progreso."));
   const preferences = panel("Sesiones");
   const form = el("form", "settings-form");
-  const fresh = numberField("Tarjetas nuevas por día", data.new_per_day, 0, data.new_max);
+  const fresh = numberField("Kana nuevos por día", data.new_per_day, 0, data.new_max);
   const size = numberField("Tamaño de sesión", data.session_size, 1, data.session_max);
+  const words = numberField("Palabras nuevas por día", data.new_per_day_vocab, 0, data.new_max);
+  const threshold = numberField("Fallos para marcar atascada", data.stuck_threshold, 1, Number.MAX_SAFE_INTEGER);
   const save = el("button", "button primary", "Guardar ajustes");
   save.type = "submit";
-  form.append(fresh.label, size.label, save);
+  form.append(fresh.label, words.label, size.label, threshold.label, save);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     action(save, async () => {
-      await api("/settings", "PUT", {new_per_day: fresh.input.valueAsNumber, session_size: size.input.valueAsNumber});
+      await api("/settings", "PUT", {new_per_day: fresh.input.valueAsNumber, session_size: size.input.valueAsNumber,
+        new_per_day_vocab: words.input.valueAsNumber, stuck_threshold: threshold.input.valueAsNumber});
       notify(preview ? "Ajustes aplicados a la demostración." : "Ajustes guardados.");
     });
   });
   preferences.append(form, el("p", "muted", `El día de estudio empieza a las ${String(data.day_starts_hour).padStart(2, "0")}:00.`));
   const backups = panel("Copias de progreso");
-  backups.append(el("p", "muted", `Copia local cada ${data.backup_days} días en data/backups/. Se conservan ${data.backup_keep}.`));
+  if (!preview) backups.append(el("p", "muted", `Copia local cada ${data.backup_days} días en data/backups/. Se conservan ${data.backup_keep}.`));
   const controls = el("div", "actions");
   const exportLink = el("a", "button secondary", "Exportar JSON");
   exportLink.href = "/api/export";
@@ -563,7 +606,7 @@ async function settings() {
     } catch {
       throw new Error("El archivo seleccionado no contiene JSON válido.");
     }
-    if (!window.confirm("¿Reemplazar el progreso y los ajustes con esta copia?")) return;
+    if (!window.confirm("¿Reemplazar el progreso, las palabras propias, las notas y los ajustes con esta copia?")) return;
     await api("/import", "POST", snapshot);
     await drawRoute();
     notify("Progreso importado.");
@@ -573,7 +616,7 @@ async function settings() {
     exportExample.disabled = true;
     importButton.disabled = true;
     controls.append(exportExample, importButton);
-    backups.append(el("p", "muted", "La importación y exportación estarán disponibles en la aplicación local."));
+    if (!preview) backups.append(el("p", "muted", "Las copias se gestionan en la aplicación local."));
   } else {
     controls.append(exportLink, importButton, filePicker);
   }
@@ -582,7 +625,7 @@ async function settings() {
   const reset = panel(resetTitle);
   reset.append(el("p", "muted", preview ? "Restaura los datos de ejemplo." : "Vuelve a empezar con los cajones vacíos y la prueba de nivel disponible."),
     button(resetTitle, (event) => action(event.currentTarget, async () => {
-      if (!window.confirm(preview ? "¿Restaurar los datos de ejemplo de la demostración?" : "¿Borrar tu progreso, historial y confusiones?")) return;
+      if (!window.confirm(preview ? "¿Restaurar los datos de ejemplo de la demostración?" : "¿Borrar tu progreso, historial, confusiones, palabras propias y notas personales?")) return;
       await api("/reset", "POST", {confirm: true});
       await go(preview ? "/" : "/nivel");
       notify(preview ? "Demostración reiniciada." : "Progreso reiniciado.");
@@ -635,3 +678,185 @@ if (!preview && currentRoute() === "/" && !sessionStorage.getItem("kana.welcome"
   }
 }
 await drawRoute();
+
+function lessonLabel(number) {
+  return number ? "L" + String(number).padStart(2, "0") : "Mis palabras";
+}
+
+function reveal(card, state) {
+  if (!state.word) {
+    card.append(kana(state.kana, "glyph"), el("p", "romanization", state.romaji));
+    return;
+  }
+  const word = state.word;
+  card.append(kana(word.reading, "word-glyph"), el("p", "meaning", word.es),
+    el("p", "muted", word.label + " · " + lessonLabel(word.lesson)));
+  if (word.note) card.append(el("p", "personal-note", word.note));
+}
+
+function vocabularyProgress(data) {
+  const section = el("section", "stack");
+  const bars = panel("Vocabulario por lección");
+  bars.append(el("p", "muted", "Palabras en el cajón " + data.min_box + " o superior"));
+  const grid = el("div", "lesson-grid");
+  for (const row of data.lessons) {
+    const label = el("label", "lesson-bar");
+    const bar = el("progress");
+    bar.value = row.passed;
+    bar.max = row.total;
+    const percent = Math.round(100 * row.passed / row.total);
+    label.append(el("strong", "", lessonLabel(row.lesson)), bar, el("span", "", percent + " %"));
+    grid.append(label);
+  }
+  bars.append(grid);
+  const columns = el("div", "two-columns");
+  for (const [title, entries] of [["Atascadas", data.stuck], ["Palabras más falladas", data.word_failures]]) {
+    const group = panel(title);
+    if (!entries.length) group.append(el("p", "muted", "Todavía no hay fichas en esta lista."));
+    if (entries === data.stuck && entries.length) {
+      group.append(button("Practicar atascadas", event => action(event.currentTarget, () => start("stuck"))));
+    }
+    const list = el("ul", "record-list");
+    for (const row of entries) {
+      const entry = el("li");
+      entry.append(kana(row.word?.reading || row.kana, "record-glyph"), el("span", "", row.word?.es || row.romaji),
+        el("strong", "", String(row.count)));
+      list.append(entry);
+    }
+    group.append(list);
+    columns.append(group);
+  }
+  section.append(bars, columns);
+  return section;
+}
+
+function field(form, title, name, value = "", tag = "input") {
+  const label = el("label", "input-label", title);
+  const input = el(tag);
+  input.name = name;
+  input.value = value;
+  label.append(input);
+  form.append(label);
+  return input;
+}
+
+function wordForm(categories, word, own, refresh) {
+  const form = el("form", "word-form");
+  if (own) {
+    const reading = field(form, "Lectura en kana", "reading", word?.reading);
+    reading.required = true;
+    reading.lang = "ja";
+    reading.maxLength = 100;
+    const meaning = field(form, "Significado en español", "es", word?.es);
+    meaning.required = true;
+    meaning.maxLength = 300;
+    const pos = field(form, "Categoría", "pos", "", "select");
+    pos.add(new Option("Sin categoría", ""));
+    for (const [key, label] of Object.entries(categories)) pos.add(new Option(label, key));
+    pos.value = word?.pos || "";
+    const original = field(form, "Forma original opcional (oculta)", "jp");
+    original.type = "password";
+    original.autocomplete = "off";
+    original.placeholder = word ? "En blanco para conservarla" : "Por defecto se usa la lectura";
+  }
+  field(form, "Nota personal", "note", word?.note, "textarea");
+  const save = el("button", "button primary fit", own ? (word ? "Guardar cambios" : "Añadir palabra") : "Guardar nota");
+  save.type = "submit";
+  form.append(save);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    action(save, async () => {
+      const path = own ? "/words" : "/notes";
+      const values = Object.fromEntries(new FormData(form));
+      await api(word ? path + "/" + word.id : path, word ? "PUT" : "POST", values);
+      if (!word) form.reset();
+      await refresh();
+      notify(own ? "Palabra guardada." : "Nota guardada.");
+    });
+  });
+  if (own && word) {
+    form.append(button("Borrar palabra", event => action(event.currentTarget, async () => {
+      if (!window.confirm("¿Borrar esta palabra, su nota y su historial?")) return;
+      await api("/words/" + word.id, "DELETE");
+      await refresh();
+      notify("Palabra eliminada.");
+    }), "button danger fit"));
+  }
+  return form;
+}
+
+function wordList(data, own, refresh) {
+  const list = el("div", "words");
+  if (!data.words.length) list.append(el("p", "muted", "Añade tu primera palabra para practicarla hoy."));
+  for (const word of data.words) {
+    const entry = el("details", "word-row");
+    const summary = el("summary");
+    summary.append(kana(word.reading, "record-glyph"), el("strong", "", word.es),
+      el("span", "muted", word.label + " · Cajón " + word.box),
+      el("span", "word-action", own ? "Editar" : word.note ? "Ver nota" : "Añadir nota"));
+    entry.append(summary);
+    entry.addEventListener("toggle", () => {
+      if (entry.open && !entry.querySelector("form")) entry.append(wordForm(data.pos, word, own, refresh));
+    });
+    list.append(entry);
+  }
+  return list;
+}
+
+
+async function vocabulary() {
+  const view = el("div", "stack");
+  const data = await api("/vocabulary?lesson=" + chosenLesson);
+  const header = el("div", "session-header");
+  header.append(heading("Vocabulario", "Consulta las palabras y añade tus notas."),
+    link("Mis palabras", "/mis-palabras", "button secondary"));
+  view.append(header);
+  const picker = panel("Probar una lección");
+  picker.append(el("p", "muted", "Responde " + data.quiz_size + " preguntas. Con " + data.quiz_pass +
+    " aciertos, las demás palabras nuevas de la lección pasan al cajón " + data.quiz_slow_box + "."));
+  if (data.suggest) {
+    picker.append(el("p", "notice", "¿Ya conoces algunas palabras? Empieza por las pruebas de L01 y L02."));
+    await api("/vocabulary/visited", "POST");
+  }
+  const controls = el("div", "actions");
+  const select = el("select");
+  select.setAttribute("aria-label", "Lección");
+  for (const row of data.lessons) {
+    select.add(new Option(lessonLabel(row.lesson) + " · " + row.total + " palabras" +
+      (row.unlocked ? "" : " · Bloqueada para hoy"), row.lesson));
+  }
+  select.value = String(chosenLesson);
+  const words = panel("Palabras de " + lessonLabel(chosenLesson));
+  async function refresh() {
+    const number = Number(select.value);
+    const current = await api("/vocabulary?lesson=" + number);
+    if (Number(select.value) !== number) return;
+    chosenLesson = number;
+    words.replaceChildren(el("h2", "", "Palabras de " + lessonLabel(number)), wordList(current, false, refresh));
+  }
+  select.addEventListener("change", () => action(select, refresh));
+  controls.append(select, button("Probar una lección", event => action(event.currentTarget,
+    () => start("quiz", {lessons: [Number(select.value)]}))),
+    button("Practicar lección", event => action(event.currentTarget,
+      () => start("practice", {kind: "vocab", lessons: [Number(select.value)]})), "button secondary"));
+  picker.append(controls);
+  words.append(wordList(data, false, refresh));
+  view.append(picker, words);
+  return view;
+}
+
+async function myWords() {
+  const data = await api("/vocabulary?lesson=0");
+  const view = el("div", "stack");
+  const editor = panel("Nueva palabra");
+  const saved = panel("Mis fichas");
+  async function refresh() {
+    const current = await api("/vocabulary?lesson=0");
+    saved.replaceChildren(el("h2", "", "Mis fichas"), wordList(current, true, refresh));
+  }
+  editor.append(wordForm(data.pos, null, true, refresh));
+  saved.append(wordList(data, true, refresh));
+  view.append(link("← Vocabulario", "/vocabulario", "fit"),
+    heading("Mis palabras", "Tus palabras entran en la sesión de hoy según el cupo de vocabulario."), editor, saved);
+  return view;
+}

@@ -1,6 +1,6 @@
 """Persistencia SQLite. Cada evaluación se guarda en una sola transacción."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 import json
@@ -11,13 +11,16 @@ from tempfile import NamedTemporaryFile
 from .clock import study_day
 from .config import Config
 from .engine import Card
+from .vocabulary import validate_word
 
-SCHEMA_VERSION = 1   # Número de versión para migrar la base de datos en fases futuras.
+SCHEMA_VERSION = 2   # Número de versión para migrar la base de datos en fases futuras.
 BACKUP_FORMAT = "progreso-%Y-%m-%d_%H%M%S_%f"
 
 # Las columnas se usan también en el formato portátil de las copias JSON.
 COLUMNS = {
-    "items_state": ("item_id", "box", "due_date", "streak", "lapses", "first_seen", "last_seen"),
+    "items_state": ("item_id", "box", "due_date", "streak", "lapses", "first_seen", "last_seen", "item_type"),
+    "words": ("item_id", "jp", "reading", "es", "pos"),
+    "notes": ("item_id", "note"),
     "review_log": ("id", "item_id", "ts", "study_date", "exercise", "correct", "response_ms", "answer", "introduced"),
     "confusions": ("shown_id", "answered_id", "count", "last_ts"),
 }
@@ -29,8 +32,14 @@ CREATE TABLE IF NOT EXISTS items_state (
     streak INTEGER NOT NULL CHECK (streak >= 0),
     lapses INTEGER NOT NULL CHECK (lapses >= 0),
     first_seen TEXT,
-    last_seen TEXT
+    last_seen TEXT,
+    item_type TEXT NOT NULL DEFAULT 'kana' CHECK (item_type IN ('kana','vocab'))
 );
+CREATE TABLE IF NOT EXISTS words (
+    item_id TEXT PRIMARY KEY NOT NULL, jp TEXT NOT NULL, reading TEXT NOT NULL,
+    es TEXT NOT NULL, pos TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (item_id TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS review_log (
     id INTEGER PRIMARY KEY,
     item_id TEXT NOT NULL,
@@ -83,13 +92,36 @@ class Store:
         self.config = config       # Valores iniciales y reglas de copias.
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, SCHEMA_VERSION):
+            if version not in (0, 1, SCHEMA_VERSION):
                 raise ValueError(f"Versión de base de datos incompatible ({version}).")
-            db.executescript(SCHEMA)
+            if version == 1:
+                self.backup_before_migration()
+                db.execute("""ALTER TABLE items_state ADD COLUMN item_type TEXT NOT NULL
+                              DEFAULT 'kana' CHECK (item_type IN ('kana','vocab'))""")
+            # executescript cerraría la transacción antes de terminar la migración.
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    db.execute(statement)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             for key, value in self.defaults().items():
                 db.execute("INSERT OR IGNORE INTO settings VALUES (?, ?)", (key, json.dumps(value)))
+
+    def backup_before_migration(self):
+        folder = self.path.parent / "backups"
+        folder.mkdir(exist_ok=True)
+        with NamedTemporaryFile(dir=folder, delete=False, prefix="antes-v2-", suffix=".tmp") as temp:
+            path = Path(temp.name)
+        try:
+            # Una segunda conexión lee la instantánea mientras la primera bloquea escrituras.
+            with self.connection() as source, closing(sqlite3.connect(path)) as target:
+                source.backup(target)
+                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("La copia previa a la migración está dañada.")
+            path.replace(path.with_suffix(".db"))
+        finally:
+            path.unlink(missing_ok=True)
 
     @contextmanager
     def connection(self):
@@ -104,6 +136,9 @@ class Store:
     def defaults(self) -> dict:
         return {
             "new_per_day": self.config.new_per_day, "session_size": self.config.session_size,
+            "new_per_day_vocab": self.config.new_per_day_vocab,
+            "stuck_threshold": self.config.stuck_threshold, "unlocked_lesson": 1,
+            "vocab_visited": False,
             "placement_done": False, "unlocked_groups": [],
         }
 
@@ -124,15 +159,44 @@ class Store:
         with self.connection() as db:
             self.write_values(db, values)
 
-    def record(self, card: Card, review: Review, *, answered_id: str | None = None,
-               values: dict | None = None):
-        """Guarda la ficha, su evaluación y la confusión como una sola operación."""
+    def words(self):
         with self.connection() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO items_state VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (card.item_id, card.box, card.due_date.isoformat() if card.due_date else None,
-                 card.streak, card.lapses, card.first_seen.isoformat() if card.first_seen else None,
-                 card.last_seen.isoformat() if card.last_seen else None),
+            return [dict(row) for row in db.execute("SELECT * FROM words ORDER BY item_id")]
+
+    def notes(self):
+        with self.connection() as db:
+            return dict(db.execute("SELECT item_id, note FROM notes"))
+
+    @staticmethod
+    def write_note(db, item_id, note):
+        if note:
+            db.execute("INSERT OR REPLACE INTO notes VALUES (?, ?)", (item_id, note))
+        else:
+            db.execute("DELETE FROM notes WHERE item_id = ?", (item_id,))
+
+    def save_word(self, item_id, note, word=None):
+        with self.connection() as db:
+            if word:
+                db.execute("INSERT OR REPLACE INTO words VALUES (?, ?, ?, ?, ?)",
+                           (item_id, word["jp"], word["reading"], word["es"], word["pos"]))
+            self.write_note(db, item_id, note)
+
+    def delete_word(self, item_id):
+        with self.connection() as db:
+            for table in ("words", "notes", "items_state", "review_log"):
+                db.execute(f"DELETE FROM {table} WHERE item_id = ?", (item_id,))
+            db.execute("DELETE FROM confusions WHERE shown_id = ? OR answered_id = ?", (item_id, item_id))
+
+    def record(self, card: Card, review: Review, *, answered_id: str | None = None,
+               values: dict | None = None, item_type: str = "kana", inferred: tuple[Card, ...] = ()):
+        """Guarda la respuesta y cualquier colocación de la lección en la misma transacción."""
+        with self.connection() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO items_state VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ((row.item_id, row.box, row.due_date.isoformat() if row.due_date else None,
+                  row.streak, row.lapses, row.first_seen.isoformat() if row.first_seen else None,
+                  row.last_seen.isoformat() if row.last_seen else None, item_type)
+                 for row in (card, *inferred)),
             )
             db.execute("""
                 INSERT INTO review_log (item_id, ts, study_date, exercise, correct, response_ms, answer, introduced)
@@ -148,10 +212,12 @@ class Store:
             if values:
                 self.write_values(db, values)
 
-    def new_today(self, today: date) -> int:
+    def new_today(self, today: date, item_type: str | None = None) -> int:
         with self.connection() as db:
             return db.execute(
-                "SELECT COUNT(*) FROM review_log WHERE introduced = 1 AND study_date = ?", (today.isoformat(),)
+                """SELECT COUNT(*) FROM review_log JOIN items_state USING(item_id)
+                   WHERE introduced = 1 AND study_date = ? AND (? IS NULL OR item_type = ?)""",
+                (today.isoformat(), item_type, item_type)
             ).fetchone()[0]
 
     def placement_seen(self) -> set[str]:
@@ -162,12 +228,13 @@ class Store:
         with self.connection() as db:
             return {date.fromisoformat(row[0]) for row in db.execute("SELECT DISTINCT study_date FROM review_log")}
 
-    def failure_counts(self, limit: int) -> list[dict]:
+    def failure_counts(self, limit: int, item_type: str = "kana") -> list[dict]:
         with self.connection() as db:
             return [dict(row) for row in db.execute("""
-                SELECT item_id, COUNT(*) AS count FROM review_log WHERE correct = 0
+                SELECT item_id, COUNT(*) AS count FROM review_log JOIN items_state USING(item_id)
+                WHERE correct = 0 AND item_type = ?
                 GROUP BY item_id ORDER BY count DESC, item_id LIMIT ?
-            """, (limit,))]
+            """, (item_type, limit))]
 
     def confusions(self) -> list[dict]:
         with self.connection() as db:
@@ -181,7 +248,8 @@ class Store:
             db.execute("BEGIN")
             snapshot = {table: [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY {order}")]
                         for table, order in (("items_state", "item_id"), ("review_log", "id"),
-                                             ("confusions", "shown_id, answered_id"))}
+                                             ("confusions", "shown_id, answered_id"),
+                                             ("words", "item_id"), ("notes", "item_id"))}
             snapshot["settings"] = {row[0]: json.loads(row[1]) for row in db.execute(
                 "SELECT key, value FROM settings ORDER BY key"
             )}
@@ -192,14 +260,33 @@ class Store:
         """Vacía el progreso y restablece las preferencias en una transacción."""
         self.replace_data({name: [] for name in COLUMNS}, self.defaults())
 
-    def restore(self, snapshot: dict, known_ids: set[str]):
+    def restore(self, snapshot: dict, known_ids: set[str], vocab_ids: set[str] | None = None):
         """Valida primero la estructura. Cualquier fallo de SQLite revierte todo."""
-        if (
-            not isinstance(snapshot, dict) or type(snapshot.get("schema_version")) is not int
-            or snapshot["schema_version"] != SCHEMA_VERSION
-            or set(snapshot) != {*COLUMNS, "settings", "schema_version"}
-        ):
+        if not isinstance(snapshot, dict) or type(snapshot.get("schema_version")) is not int:
+            raise ValueError("Formato de copia incompatible.")
+        if snapshot["schema_version"] == 1:
+            vocab_ids = set()
+            if (set(snapshot) != {"items_state", "review_log", "confusions", "settings", "schema_version"}
+                    or not isinstance(snapshot["items_state"], list)
+                    or not isinstance(snapshot["settings"], dict)
+                    or set(snapshot["settings"]) != {"placement_done", "unlocked_groups", "new_per_day", "session_size"}
+                    or any(not isinstance(row, dict) or "item_type" in row for row in snapshot["items_state"])):
+                raise ValueError("Copia de Fase 1 incompleta.")
+            snapshot = dict(snapshot, schema_version=2, words=[], notes=[],
+                            items_state=[dict(row, item_type="kana") for row in snapshot["items_state"]],
+                            settings=self.defaults() | snapshot["settings"])
+        elif snapshot["schema_version"] != SCHEMA_VERSION or set(snapshot) != {*COLUMNS, "settings", "schema_version"}:
             raise ValueError("Formato o versión de copia incompatible.")
+        if not isinstance(snapshot["words"], list):
+            raise ValueError("Lista de palabras inválida.")
+        own = set()
+        for word in snapshot["words"]:
+            if not isinstance(word, dict) or set(word) != set(COLUMNS["words"]):
+                raise ValueError("Palabra incompleta.")
+            validate_word(word)
+            own.add(word["item_id"])
+        vocabulary = (vocab_ids or set()) | own
+        known_ids = known_ids | vocabulary
         settings = snapshot["settings"]
         if not isinstance(settings, dict) or set(settings) != set(self.defaults()):
             raise ValueError("Faltan ajustes de la copia.")
@@ -208,6 +295,11 @@ class Store:
             or not 0 <= settings["new_per_day"] <= self.config.new_per_day_max
             or type(settings["session_size"]) is not int
             or not 1 <= settings["session_size"] <= self.config.session_size_max
+            or type(settings["new_per_day_vocab"]) is not int
+            or not 0 <= settings["new_per_day_vocab"] <= self.config.new_per_day_max
+            or type(settings["stuck_threshold"]) is not int or settings["stuck_threshold"] < 1
+            or type(settings["unlocked_lesson"]) is not int or not 1 <= settings["unlocked_lesson"] <= 23
+            or type(settings["vocab_visited"]) is not bool
             or type(settings["placement_done"]) is not bool
             or not isinstance(settings["unlocked_groups"], list)
             or any(not isinstance(group, str) for group in settings["unlocked_groups"])
@@ -221,7 +313,16 @@ class Store:
             for row in rows:
                 if not isinstance(row, dict) or set(row) != set(columns):
                     raise ValueError(f"Registro incompleto en {table}.")
-                validate_row(row, known_ids)
+                valid_ids = known_ids
+                if table == "notes":
+                    valid_ids = vocabulary
+                elif table == "confusions":
+                    valid_ids = known_ids - vocabulary
+                validate_row(row, valid_ids)
+                if table == "items_state":
+                    expected = "vocab" if row["item_id"] in vocabulary else "kana"
+                    if row["item_type"] != expected:
+                        raise ValueError("Tipo de ficha incompatible.")
         try:
             self.replace_data(snapshot, settings)
         except (sqlite3.IntegrityError, OverflowError) as error:

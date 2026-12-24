@@ -6,6 +6,7 @@ import unicodedata
 from typing import Callable
 
 from .content import Catalog, Item
+from .vocabulary import reading_key
 
 # Las equivalencias se atan a la grafía para que ティ y チ puedan seguir diferenciándose.
 VARIANTS = {
@@ -29,6 +30,7 @@ class Question:
     correct: str                             # Solución que el servidor revela al calificar.
     choices: tuple[Choice, ...] = ()          # Botones que se ofrecen en una selección.
     accepted: frozenset[str] = frozenset()    # Respuestas válidas en una pregunta escrita.
+    spellings: tuple = ()  # Secuencias de sílabas permitidas para una palabra.
     written_neighbors: dict[str, str] | None = None  # Respuestas escritas que identifican otro kana.
 
 
@@ -129,3 +131,107 @@ EXERCISES = {
     "recall": Exercise(frozenset({"kana"}), recall, evaluate_option),
     "write": Exercise(frozenset({"kana"}), write, evaluate_written),
 }
+
+def spellings(reading: str, catalog: Catalog):
+    """Construye alternativas por sílaba, sin multiplicar todas las combinaciones."""
+    paths = []
+    for part in reading_key(reading).split("／"):
+        text = part.replace("、", "")
+        tokens = []
+        double = False
+        vowel = ""
+        while text:
+            if text[0] in "っッ":
+                if double:
+                    raise ValueError("Revisa la consonante doble de la lectura.")
+                double = True
+                text = text[1:]
+                continue
+            if text[0] == "ー":
+                if not vowel or double:
+                    raise ValueError("Revisa la vocal larga de la lectura.")
+                variants = {vowel}
+                text = text[1:]
+            else:
+                glyph = text[:2] if text[:2] in catalog.by_glyph else text[0]
+                item = catalog.by_glyph.get(glyph)
+                if not item:
+                    raise ValueError("La lectura contiene un kana no admitido.")
+                text = text[len(glyph):]
+                variants = accepted_romaji(item)
+                if glyph in "んン":
+                    variants.update(("nn", "n'"))
+                if double:
+                    variants = {v[0] + v for v in variants} | {"t" + v for v in variants if v.startswith("ch")}
+                    double = False
+            if vowel == "o" and variants & {"u", "o"}:
+                variants.update(("u", "o"))
+            if vowel == "e" and variants & {"i", "e"}:
+                variants.update(("i", "e"))
+            tokens.append(variants)
+            last = sorted(variants)[0][-1]
+            vowel = last if last in "aeiou" else ""
+        if not tokens or double:
+            raise ValueError("Completa la lectura en kana.")
+        paths.append(tokens)
+    return tuple(paths)
+
+
+def evaluate_spelling(question, answer):
+    reply = "".join(normalize(answer or "").split()).replace("’", "'")
+    reply = reply.translate(str.maketrans({"ā": "aa", "ī": "ii", "ū": "uu", "ē": "ee", "ō": "oo"}))
+    for tokens in question.spellings:
+        positions = {0}
+        for choices in tokens:
+            positions = {start + len(option) for start in positions for option in choices
+                         if reply.startswith(option, start)}
+            if not positions:
+                break
+        if len(reply) in positions:
+            return Evaluation(True)
+    return Evaluation(False)
+
+
+def word_choices(item, vocabulary, random, count, *, recall):
+    """Elige primero la misma lección y luego la distancia mínima disponible."""
+    if not recall and vocabulary.ambiguous(item):
+        return None
+    data = item.datos
+    pool = list(vocabulary.by_pos[data["pos"]])
+    random.shuffle(pool)
+    pool.sort(key=lambda other: abs(other.datos["lesson"] - data["lesson"]))
+    field = "reading" if recall else "es"
+    choices = []
+    meanings = set()
+    readings = set()
+    for other in [item, *pool]:
+        meaning = normalize(other.datos["es"])
+        keys = set(reading_key(other.datos["reading"]).split("／"))
+        if meaning in meanings or readings & keys:
+            continue
+        meanings.add(meaning)
+        readings.update(keys)
+        choices.append(Choice(other.datos[field], other.id))
+        if len(choices) == count:
+            random.shuffle(choices)
+            return Question(data["es" if recall else "reading"], data[field], tuple(choices))
+    return None
+
+
+def vocab_question(item, vocabulary, catalog, random, config, box, quiz):
+    if quiz:
+        exercise = "V1"
+    elif box >= config.advanced_from_box:
+        exercise = random.choice(("V2", "V3"))
+    elif vocabulary.ambiguous(item):
+        exercise = "V2"
+    else:
+        exercise = random.choice(("V1", "V2")) if box else "V1"
+    if exercise != "V3":
+        question = word_choices(item, vocabulary, random, config.options_count, recall=exercise == "V2")
+        if question:
+            return exercise, question
+        if quiz:
+            raise ValueError("Esta palabra no admite una pregunta de reconocimiento.")
+    return "V3", Question(item.datos["es"], item.datos["reading"],
+                          spellings=spellings(item.datos["reading"], catalog))

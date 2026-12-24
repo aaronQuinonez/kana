@@ -57,7 +57,7 @@ class ServerSmokeTests(TestCase):
         raise AssertionError(f"El servidor local no inició.\n{log.read()}")
 
     def test_all_screens_and_static_files(self):
-        for path in ("/", "/sesion", "/practica", "/progreso", "/ajustes", "/nivel"):
+        for path in ("/", "/sesion", "/practica", "/progreso", "/ajustes", "/nivel", "/vocabulario", "/mis-palabras"):
             with self.subTest(path=path), urlopen(self.url + path, timeout=4) as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn(b'<main class="frame"', response.read())
@@ -85,3 +85,11 @@ class ServerSmokeTests(TestCase):
         self.assertEqual(request(session_path + "/finish", {})["correct"], 1)
         self.assertEqual(len(request("progress")["cards"]), 241)
         self.assertEqual(len(request("export")["review_log"]), 1)
+        self.assertEqual(len(request("vocabulary")["lessons"]), 23)
+        own = request("words", {"jp": "猫玉", "reading": "ねこだま", "es": "bola felina"})
+        self.assertTrue(own["id"].startswith("u-"))
+        self.assertNotIn("jp", request("vocabulary?lesson=0")["words"][0])
+        quiz = request("sessions", {"mode": "quiz", "lessons": [1]})
+        self.assertEqual((quiz["total"], quiz["exercise"]), (12, "V1"))
+        request("sessions/" + quiz["session"] + "/answer", {"token": quiz["token"], "answer": None})
+        self.assertEqual(request("progress")["word_failures"][0]["count"], 1)
